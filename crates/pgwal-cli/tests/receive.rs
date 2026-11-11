@@ -546,14 +546,15 @@ async fn a_lost_slot_still_gets_the_store_into_the_archive() {
     let pgwal = cluster.receiver(&[]);
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
+        // The receiver drops the lost slot, then makes it again: no row between the two.
         let status: Option<String> = client
-            .query_one(
+            .query_opt(
                 "SELECT wal_status FROM pg_replication_slots WHERE slot_name = 'pgwal'",
                 &[],
             )
             .await
             .unwrap()
-            .get(0);
+            .and_then(|row| row.get(0));
         if status.as_deref() == Some("reserved") && objects_under(&cluster.path("archive")) > 0 {
             break;
         }
