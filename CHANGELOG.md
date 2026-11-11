@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.3
+
+No change of the public API, and no change of the published code.
+
+- `pgwal-cli`: the test of a lost slot accepts the moment when the
+  receiver has dropped the slot and has not made it again.
+
 ## 0.5.2
 
 The public API grows. No item changes.
