@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use pgwal::assemble_segment;
+use pgwal_receiver::wire::Conn;
 use pgwal_receiver::{
     Confirm, ConnConfig, Error, Lsn, OnGap, RangeKey, StreamConfig, WalSink, receive, salvage,
 };
@@ -1679,4 +1680,34 @@ async fn a_store_on_another_branch_streams_the_tail_of_the_common_parent() {
     );
     drop(server);
     finish(task).await.ok();
+}
+
+#[tokio::test]
+async fn a_connection_sends_more_parameters_and_reads_the_detail_of_a_refusal() {
+    let (client, io) = tokio::io::duplex(64 << 10);
+    let mut server = Walsender {
+        io,
+        buf: BytesMut::new(),
+    };
+    let conn = config(Path::new("unused")).conn;
+    let task = tokio::spawn(async move {
+        Conn::connect_with(client, &conn, &[("wake", "true")])
+            .await
+            .map(drop)
+    });
+
+    let params = server.read_startup().await;
+    assert_eq!(params.get("wake").map(String::as_str), Some("true"));
+    assert_eq!(params.get("replication").map(String::as_str), Some("true"));
+    server
+        .send(
+            b'E',
+            b"SFATAL\0C57P03\0Mthe database sleeps\0Dflush_lsn=0/3000060\0\0",
+        )
+        .await;
+    let Err(Error::Db { code, message }) = task.await.unwrap() else {
+        panic!("the connection opened");
+    };
+    assert_eq!(code, "57P03");
+    assert_eq!(message, "the database sleeps (flush_lsn=0/3000060)");
 }

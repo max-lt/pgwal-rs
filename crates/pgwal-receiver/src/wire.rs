@@ -128,6 +128,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
     /// backend must trust `user`. With it, the backend can ask for
     /// SCRAM-SHA-256.
     pub async fn connect(stream: S, cfg: &ConnConfig) -> Result<Self, Error> {
+        Self::connect_with(stream, cfg, &[]).await
+    }
+
+    /// [`Conn::connect`] with `params` in the startup message, for a proxy
+    /// in front of the server. Postgres refuses a name that it does not
+    /// know.
+    pub async fn connect_with(
+        stream: S,
+        cfg: &ConnConfig,
+        params: &[(&str, &str)],
+    ) -> Result<Self, Error> {
         let mut conn = Conn {
             stream,
             buf: BytesMut::with_capacity(256 * 1024),
@@ -139,7 +150,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
                 ("user", cfg.user.as_str()),
                 ("replication", "true"),
                 ("application_name", cfg.application_name.as_str()),
-            ],
+            ]
+            .into_iter()
+            .chain(params.iter().copied()),
             &mut out,
         )?;
         conn.stream.write_all(&out).await?;
@@ -621,8 +634,10 @@ fn data_row(mut body: BytesMut) -> Result<Row, Error> {
         .collect()
 }
 
+/// The detail of the server follows the message, in brackets.
 fn db_error(mut body: BytesMut) -> Error {
     let (mut code, mut message) = (String::new(), String::new());
+    let mut detail = None;
     while let Ok(field) = take_u8(&mut body)
         && field != 0
     {
@@ -634,8 +649,12 @@ fn db_error(mut body: BytesMut) -> Error {
         match field {
             b'C' => code = value,
             b'M' => message = value,
+            b'D' => detail = Some(value),
             _ => {}
         }
+    }
+    if let Some(detail) = detail {
+        message = format!("{message} ({detail})");
     }
     Error::Db { code, message }
 }

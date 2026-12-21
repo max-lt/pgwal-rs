@@ -3,7 +3,8 @@
 pub enum Error {
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
-    /// `code` is the SQLSTATE.
+    /// `code` is the SQLSTATE. `message` ends with the detail of the server
+    /// in brackets, when it gave one.
     #[error("postgres {code}: {message}")]
     Db { code: String, message: String },
     #[error("protocol: {0}")]
