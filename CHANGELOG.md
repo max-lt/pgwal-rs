@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.4
+
+The public API grows. No item changes.
+
+- `pgwal-receiver`: `wire::Conn::connect_with` sends more startup
+  parameters, for a proxy in front of the server.
+- `pgwal-receiver`: the message of `Error::Db` ends with the detail of the
+  server, in brackets.
+
 ## 0.5.3
 
 No change of the public API, and no change of the published code.
