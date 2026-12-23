@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.5
+
+The public API grows. No item changes.
+
+- `pgwal-receiver`: `base_backup_without_slot` takes a base backup of a
+  server with no slot, such as a standby that replays the WAL of the sink.
+- `pgwal-cli`: `rebase` runs `pg_amcheck` before and after the replay. A
+  finding that the copy has before the replay is a warning. A finding that
+  the replay adds is an error.
+- `pgwal-cli`: `rebase --store` puts a base backup of the rebased copy into
+  the archive. `pgwal fetch` gives it as the latest backup.
+
 ## 0.5.4
 
 The public API grows. No item changes.
