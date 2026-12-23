@@ -1,11 +1,14 @@
 //! `pgwal rebase`: moves a copy forward with a standby on the archive.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use clap::Args;
-use pgwal::{AfterReplay, ClusterState, ControlFile, Lsn};
+use pgwal::{AfterReplay, ArchivedBackup, ClusterState, ControlFile, Lsn};
+use pgwal_receiver::{ConnConfig, WalSink, base_backup_without_slot};
+use tokio::net::UnixStream;
 use tracing::{info, warn};
 
 use crate::archive::ArchiveArgs;
@@ -16,6 +19,10 @@ use crate::server::{
     tail,
 };
 use crate::verify::{Findings, Point, check_checksums, findings, list};
+
+/// Longest silence accepted from the standby during its base backup. It
+/// covers the restartpoint at the start.
+const BACKUP_IDLE: Duration = Duration::from_secs(300);
 
 #[derive(Args, Debug)]
 pub struct RebaseArgs {
@@ -31,6 +38,11 @@ pub struct RebaseArgs {
     /// end of the archive. The last object can end inside a WAL record.
     #[arg(long, default_value_t = 10)]
     stall_seconds: u64,
+    /// Put a base backup of the rebased copy into the archive, taken from
+    /// the standby once the checks pass. `pgwal fetch` then gives it as the
+    /// latest backup.
+    #[arg(long)]
+    store: bool,
 }
 
 /// Replays the archive onto the copy with a Postgres that stays in recovery
@@ -119,6 +131,10 @@ pub async fn run(mut args: RebaseArgs) -> Result<()> {
             list(&found)
         );
     }
+    if args.store {
+        let backup = store(&pg, &args, archive).await?;
+        info!(start = %backup.start, end = %backup.end, "base backup of the copy in the archive");
+    }
     if control.redo == before {
         warn!(
             redo = %control.redo,
@@ -134,6 +150,32 @@ pub async fn run(mut args: RebaseArgs) -> Result<()> {
     );
     println!("{}", control.redo);
     Ok(())
+}
+
+/// Starts the standby on the checked copy again and takes its base backup
+/// into the archive. The copy ends as the replay left it.
+async fn store(pg: &Bin, args: &RebaseArgs, archive: Arc<dyn WalSink>) -> Result<ArchivedBackup> {
+    pgwal::request_recovery(&args.pgdata, AfterReplay::StayStandby)?;
+    let socket = private_dir("rebase")?;
+    let taken = async {
+        let server = start_server(pg, &args.pgdata, &socket, &args.pg.user, Role::Standby)?;
+        // The server read the file at its start. A backup that holds it
+        // stays a standby after a restore.
+        std::fs::remove_file(args.pgdata.join("standby.signal"))?;
+        let conn = ConnConfig {
+            user: args.pg.user.clone(),
+            password: None,
+            application_name: "pgwal_rebase".into(),
+            idle_timeout: BACKUP_IDLE,
+        };
+        let stream = UnixStream::connect(server.socket()).await?;
+        let backup = base_backup_without_slot(stream, &conn, archive).await?;
+        server.stop()?;
+        anyhow::Ok(backup)
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&socket);
+    taken
 }
 
 /// Where the copy becomes consistent: the end of its backup, from

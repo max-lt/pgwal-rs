@@ -77,7 +77,10 @@ pub fn start_server<'a>(
     role: Role,
 ) -> Result<Server<'a>> {
     let dir_name = path(dir);
-    std::fs::write(dir.join("pg_hba.conf"), "local all all trust\n")?;
+    std::fs::write(
+        dir.join("pg_hba.conf"),
+        "local all all trust\nlocal replication all trust\n",
+    )?;
     let mut opts = format!(
         "-c listen_addresses= -k {dir_name} -p {PORT} -c unix_socket_permissions=0700 \
          -c hba_file={dir_name}/pg_hba.conf -c hot_standby=on -c archive_mode=off \
@@ -188,6 +191,10 @@ pub struct Server<'a> {
 impl Server<'_> {
     pub fn log(&self) -> PathBuf {
         self.dir.join("postgres.log")
+    }
+
+    pub fn socket(&self) -> PathBuf {
+        self.dir.join(format!(".s.PGSQL.{PORT}"))
     }
 
     /// Waits until the server accepts connections. A standby does once it is

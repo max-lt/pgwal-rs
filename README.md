@@ -272,11 +272,18 @@ pgwal rebase --archive /var/lib/pgwal/archive --pgdata /backups/2026-11-06 \
   no check before the replay: each finding is then an error. After the replay
   the command also runs `pg_checksums --check`, when the copy has page
   checksums. Each `pg_amcheck` runs on a scratch copy, as in `pgwal verify`.
+- With `--store`, the command then starts the standby again and puts a base
+  backup of it into the archive, as `pgwal backup` does of the primary.
+  `pgwal fetch` gives it as the latest backup, and the primary is not read.
+  When the archive holds a backup with the same start already, that backup
+  stays and nothing is written. The backup holds no `standby.signal`: its
+  restore ends the recovery, as the restore of a backup of the primary does.
 - The server listens on a socket in a directory that only the user of the
-  command can enter, and trusts local connections there. The `pg_hba.conf`
-  of the copy stays as it is. The server archives nothing, cleans no archive,
-  connects to no primary, waits for no synchronous standby, delays no replay,
-  and runs without TLS, whatever the settings of the copy say.
+  command can enter, and trusts local and replication connections there. The
+  `pg_hba.conf` of the copy stays as it is. The server archives nothing,
+  cleans no archive, connects to no primary, waits for no synchronous standby,
+  delays no replay, and runs without TLS, whatever the settings of the copy
+  say.
 - The settings that a standby needs at least as high as on the primary, such
   as `max_connections`, come from `pg_control`. When the primary raised one
   after the copy, the replay pauses, and the command starts the server again

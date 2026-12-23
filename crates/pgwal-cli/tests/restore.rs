@@ -302,6 +302,7 @@ impl Drop for Setup {
     fn drop(&mut self) {
         self.stop("data");
         self.stop("backup");
+        self.stop("fetched");
     }
 }
 
@@ -527,6 +528,10 @@ impl Setup {
     }
 
     fn rebase(&self) -> Output {
+        self.rebase_with(&[])
+    }
+
+    fn rebase_with(&self, extra: &[&str]) -> Output {
         let (archive, backup) = (self.path("archive"), self.path("backup"));
         Command::new(env!("CARGO_BIN_EXE_pgwal"))
             .args([
@@ -537,9 +542,87 @@ impl Setup {
                 path(&backup),
             ])
             .args(["--pg-bin", path(&self.bin), "--user", "postgres"])
+            .args(extra)
             .output()
             .unwrap()
     }
+}
+
+/// With --store, a base backup of the rebased copy goes into the archive:
+/// fetch gives it, and its restore has every row. A second rebase with
+/// nothing new in the archive keeps that backup.
+#[tokio::test(flavor = "multi_thread")]
+async fn rebase_stores_a_base_backup_that_fetch_gives() {
+    let Some(bin) = pg_bin() else {
+        eprintln!("skipping: postgres binaries not found");
+        return;
+    };
+    let setup = Setup::new(bin);
+    let before = setup.archived_backup().await;
+    let label = pgwal::BackupLabel::read(&setup.path("backup"))
+        .unwrap()
+        .unwrap();
+    assert!(
+        !before.iter().any(|key| key.contains("/base/")),
+        "{before:?}"
+    );
+
+    let out = setup.rebase_with(&["--store"]);
+    assert!(
+        out.status.success(),
+        "pgwal rebase --store failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let redo = String::from_utf8(out.stdout).unwrap().trim().to_owned();
+    assert!(redo.parse::<pgwal::Lsn>().unwrap() > label.start, "{redo}");
+    assert!(!setup.path("backup").join("standby.signal").exists());
+
+    let again = setup.rebase_with(&["--store"]);
+    let stderr = String::from_utf8_lossy(&again.stderr);
+    assert!(again.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("holds a base backup with this start"),
+        "{stderr}"
+    );
+
+    let (archive, fetched) = (setup.path("archive"), setup.path("fetched"));
+    let out = pgwal(&[
+        "fetch",
+        "--archive",
+        path(&archive),
+        "--pgdata",
+        path(&fetched),
+    ]);
+    assert!(
+        out.status.success(),
+        "pgwal fetch failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), redo);
+    // With it, a restore with the tools of Postgres stays a standby.
+    assert!(!fetched.join("standby.signal").exists());
+
+    let out = pgwal(&[
+        "restore",
+        "--archive",
+        path(&archive),
+        "--pgdata",
+        path(&fetched),
+    ]);
+    assert!(
+        out.status.success(),
+        "pgwal restore of the stored backup failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    setup.start("fetched");
+    let (rows, sum): (i64, i64) = setup
+        .promoted_client()
+        .await
+        .query_one("SELECT count(*), sum(i)::bigint FROM t", &[])
+        .await
+        .map(|row| (row.get(0), row.get(1)))
+        .unwrap();
+    assert_eq!((rows, sum), (ROWS, ROWS * (ROWS + 1) / 2));
 }
 
 /// A finding that the copy has before the replay does not fail the rebase:
