@@ -97,6 +97,14 @@ impl Bin {
         Ok(self.output(tool, args, OnSignal::Stop)?.0.code())
     }
 
+    /// The exit code, stdout and stderr of `tool`, for a tool whose code
+    /// tells a finding from a failure.
+    pub fn outcome(&self, tool: &str, args: &[&str]) -> Result<(Option<i32>, String, String)> {
+        let (status, stdout, stderr) = self.output(tool, args, OnSignal::Stop)?;
+        let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+        Ok((status.code(), text(stdout), text(stderr)))
+    }
+
     fn output(
         &self,
         tool: &str,

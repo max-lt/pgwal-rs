@@ -542,6 +542,48 @@ impl Setup {
     }
 }
 
+/// A finding that the copy has before the replay does not fail the rebase:
+/// it comes from the primary. `pgwal verify` refuses the same copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn rebase_passes_a_finding_that_the_copy_had_before() {
+    let Some(bin) = pg_bin() else {
+        eprintln!("skipping: postgres binaries not found");
+        return;
+    };
+    let setup = Setup::new(bin);
+    setup.archived_backup().await;
+    let out = setup.rebase();
+    assert!(
+        out.status.success(),
+        "pgwal rebase failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // A line pointer of the first page of t that points past the page. The
+    // archive holds nothing after the copy, so no replay writes the page.
+    let backup = setup.path("backup");
+    run(
+        &setup.bin,
+        "pg_checksums",
+        &["--disable", "-D", path(&backup)],
+    );
+    let file = backup.join(std::fs::read_to_string(setup.path("t.path")).unwrap());
+    let mut bytes = std::fs::read(&file).unwrap();
+    let lp: u32 = 0x7ff0 | (1 << 15) | (0x40 << 17);
+    bytes[24..28].copy_from_slice(&lp.to_le_bytes());
+    std::fs::write(&file, bytes).unwrap();
+
+    let out = setup.rebase();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("before the replay, and keeps it"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("heap table"), "{stderr}");
+    assert!(!setup.verify().status.success(), "verify passed a finding");
+}
+
 /// A rebase moves a base backup to the last checkpoint of the archive,
 /// leaves no trace of its own server, and a restore of the result has every
 /// row.

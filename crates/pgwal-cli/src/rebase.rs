@@ -15,7 +15,7 @@ use crate::server::{
     POLL, PgArgs, Role, canonical, check_version, controldata_field, private_dir, start_server,
     tail,
 };
-use crate::verify::verify;
+use crate::verify::{Findings, Point, check_checksums, findings, list};
 
 #[derive(Args, Debug)]
 pub struct RebaseArgs {
@@ -37,6 +37,9 @@ pub struct RebaseArgs {
 /// and listens on a private socket only, then stops it cleanly. The copy is
 /// then a base backup at the last checkpoint of the primary in the archive.
 /// Prints its redo point.
+///
+/// `pg_amcheck` runs before and after the replay. A finding that the copy
+/// had before stays a warning: it comes from the primary.
 pub async fn run(mut args: RebaseArgs) -> Result<()> {
     args.pgdata = canonical(&args.pgdata)?;
     let pg = Bin(args.pg.pg_bin.clone());
@@ -52,7 +55,8 @@ pub async fn run(mut args: RebaseArgs) -> Result<()> {
     let end = prepared.end;
     // A standby accepts no connection before it is consistent. The check
     // comes before the download.
-    if let Some(consistent) = consistency_point(&pg, &args.pgdata)?
+    let consistent = consistency_point(&pg, &args.pgdata)?;
+    if let Some(consistent) = consistent
         && end < consistent
     {
         bail!(
@@ -76,6 +80,12 @@ pub async fn run(mut args: RebaseArgs) -> Result<()> {
     let before = ControlFile::read(&args.pgdata)?.redo;
     // From here a signal stops the private server and removes its files.
     watch_signals();
+    // Without the point where the copy is consistent, each finding counts
+    // as one of the replay.
+    let known = match consistent {
+        Some(at) => findings(&pg, &args.pgdata, &args.pg.user, Point::Consistent(at))?,
+        None => Findings::new(),
+    };
 
     let socket = private_dir("rebase")?;
     let result = replay(&pg, &args, &socket, end, seg_size);
@@ -94,7 +104,21 @@ pub async fn run(mut args: RebaseArgs) -> Result<()> {
     if control.state != ClusterState::ShutDownInRecovery {
         bail!("the copy is not shut down in recovery: {:?}", control.state);
     }
-    verify(&pg, &args.pgdata, &args.pg.user)?;
+    check_checksums(&pg, &args.pgdata)?;
+    let found = findings(&pg, &args.pgdata, &args.pg.user, Point::Replayed)?;
+    let added: Findings = found.difference(&known).cloned().collect();
+    if !added.is_empty() {
+        bail!(
+            "pg_amcheck found corruption that the copy did not have before the replay:\n{}",
+            list(&added)
+        );
+    }
+    if !found.is_empty() {
+        warn!(
+            "the copy had this corruption before the replay, and keeps it:\n{}",
+            list(&found)
+        );
+    }
     if control.redo == before {
         warn!(
             redo = %control.redo,

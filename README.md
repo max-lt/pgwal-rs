@@ -265,8 +265,13 @@ pgwal rebase --archive /var/lib/pgwal/archive --pgdata /backups/2026-11-06 \
 - `--user` is a superuser of the copy, for the local connections. Its
   default is `postgres`. It does not read `PGUSER`, which names the
   replication role of the other commands.
-- Then the command runs `pgwal verify` on the copy, and fails if the check
-  fails.
+- The command runs `pg_amcheck` before the replay, where the copy is first
+  consistent, and after it. A finding that the copy had before the replay is a
+  warning: it comes from the primary. A finding that the replay adds is an
+  error. A copy with no `backup_manifest` and no minimum recovery point gets
+  no check before the replay: each finding is then an error. After the replay
+  the command also runs `pg_checksums --check`, when the copy has page
+  checksums. Each `pg_amcheck` runs on a scratch copy, as in `pgwal verify`.
 - The server listens on a socket in a directory that only the user of the
   command can enter, and trusts local connections there. The `pg_hba.conf`
   of the copy stays as it is. The server archives nothing, cleans no archive,
