@@ -59,7 +59,7 @@ mod upload;
 pub mod wire;
 
 #[cfg(feature = "runtime")]
-pub use backup::base_backup;
+pub use backup::{base_backup, base_backup_without_slot};
 #[cfg(feature = "runtime")]
 pub use dir::DirSink;
 pub use error::Error;

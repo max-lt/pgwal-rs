@@ -39,9 +39,36 @@ pub async fn base_backup<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    take(stream, conn, Some(slot), sink).await
+}
+
+/// As [`base_backup`], with no slot: for a server whose WAL the sink holds
+/// already, as a standby that replays the WAL of that sink.
+pub async fn base_backup_without_slot<S>(
+    stream: S,
+    conn: &ConnConfig,
+    sink: Arc<dyn WalSink>,
+) -> Result<ArchivedBackup, Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    take(stream, conn, None, sink).await
+}
+
+async fn take<S>(
+    stream: S,
+    conn: &ConnConfig,
+    slot: Option<&str>,
+    sink: Arc<dyn WalSink>,
+) -> Result<ArchivedBackup, Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let mut conn = Conn::connect(stream, conn).await?;
     let system = conn.identify_system().await?;
-    if conn.slot_restart_lsn(slot).await?.is_none() {
+    if let Some(slot) = slot
+        && conn.slot_restart_lsn(slot).await?.is_none()
+    {
         return Err(Error::Config(format!(
             "slot {slot} does not exist or holds no WAL: the WAL of a backup could leave the \
              server. pgwal receive reserves the WAL of the slot when it streams"
